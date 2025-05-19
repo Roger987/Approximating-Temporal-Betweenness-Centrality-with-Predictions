@@ -5,6 +5,7 @@
 #include <utility>
 #include <tuple>
 #include <future>
+#include <iomanip>
 
 #include <boost/program_options.hpp>
 
@@ -33,6 +34,7 @@ struct BenchmarkSettings
     bool edgesDirected = false;
     bool originalNodeIds = false;
     bool readFromFile = false;
+	bool nonUniform = false;
     std::string filename;
 };
 
@@ -71,11 +73,31 @@ BenchmarkResults readGraphRunShortestBetweenness(const BenchmarkSettings& bs, in
 
 		int seeds[10] {10, 254, 4321, 91283, 39483, 10239102, 11864, 65683, 891273, 7684};
 		std::vector<std::vector<double>> approxes(g.N());
+
+		std::unordered_map<std::pair<int, int>, double, pair_hash> scores;
+		std::unordered_map<std::pair<int, int>, double, pair_hash> probs;
+		if (bs.nonUniform) {
+			computeScoresProbs(g, scores, probs);
+			std::cout << "Top 50 Scores: \n";
+			std::vector<std::pair<std::pair<int, int>, double>> sortedScores(scores.begin(), scores.end());
+
+			std::sort(sortedScores.begin(), sortedScores.end(), 
+					[](const auto& a, const auto& b) {
+						return a.second > b.second;
+					});
+
+			for (size_t i = 0; i < std::min(sortedScores.size(), size_t(50)); ++i) {
+				const auto& [key, value] = sortedScores[i];
+				std::cout << "{" << key.first << ", " << key.second << "} = " << value << '\n';
+			}
+		}
+
 		for(int j{0}; j<execs; j++)
 		{
+
 			start = std::chrono::high_resolution_clock::now();
 			std::cout << "Samples used: " << samples << '\n';
-			std::tie(res.strictShortest, res.strictForemost) = shortestBetweennessApproxAdj(g, true, samples, seeds[j], eta);
+			std::tie(res.strictShortest, res.strictForemost) = shortestBetweennessApproxAdj(g, true, samples, seeds[j%std::size(seeds)], eta, probs, bs.nonUniform);
 			end = std::chrono::high_resolution_clock::now();
 			time = end - start;
 			std::cout << "Time needed to read and run sampling alg: " << time.count() << " sec\n";
@@ -87,10 +109,11 @@ BenchmarkResults readGraphRunShortestBetweenness(const BenchmarkSettings& bs, in
 					approxes[i].push_back(res.strictShortest[i]/(1.*samples));
 			}
 		}
+		
 		for(size_t j{0}; j<approxes.size(); j++)
 		{
 			std::cout << "Node " << j << ": ";
-			for(auto& approx : approxes[j])
+			for(const auto& approx : approxes[j])
 			{
 				std::cout << approx << " ";
 			}
@@ -120,8 +143,28 @@ BenchmarkResults readGraphRunShortestBetweenness(const BenchmarkSettings& bs, in
 
 		int seeds[10] {10, 254, 4321, 91283, 39483, 10239102, 11864, 65683, 891273, 7684};
 		std::vector<std::vector<double>> approxes(g.N());
+
+		std::unordered_map<std::pair<int, int>, double, pair_hash> scores;
+		std::unordered_map<std::pair<int, int>, double, pair_hash> probs;
+		if (bs.nonUniform) {
+			printf("Computing scores and probs\n");
+			computeScoresProbs(g, scores, probs);
+			std::cout << "Top 50 Scores: \n";
+			std::vector<std::pair<std::pair<int, int>, double>> sortedScores(scores.begin(), scores.end());
+
+			std::sort(sortedScores.begin(), sortedScores.end(), 
+					[](const auto& a, const auto& b) {
+						return a.second > b.second;
+					});
+
+			for (size_t i = 0; i < std::min(sortedScores.size(), size_t(50)); ++i) {
+				const auto& [key, value] = sortedScores[i];
+				std::cout << "{" << key.first << ", " << key.second << "} = " << value << '\n';
+			}
+		}
+
 		//Define lambda function
-		auto exectit{[&](int ID, int samp, int seed){return shortestBetweennessApproxAdj(g, true, samp, seed, eta);} };
+		auto exectit{[&](int ID, int samp, int seed){return shortestBetweennessApproxAdj(g, true, samp, seed, eta, probs, bs.nonUniform);} };
 		std::vector<std::future<std::pair<std::vector<double>, std::vector<double>>>> futures;
 		ctpl::thread_pool p(execs);
 
@@ -213,6 +256,44 @@ BenchmarkResults readGraphRunShortestBetweenness(const BenchmarkSettings& bs, in
 		}	
     	return res;
 	}
+	else if(eoa==4)
+	{
+		auto start = std::chrono::high_resolution_clock::now();
+    	std::ifstream ifs{ bs.filename };
+    	auto [g, ids] = akt::readReduceGraph(ifs, bs.edgesDirected);
+		auto end = std::chrono::high_resolution_clock::now();
+		std::chrono::duration<double> time = end - start;
+		std::cout << "Time needed to read and preprocess data: " << time.count() << " sec\n";
+
+		std::clog << "Graph read: " << g.N() << " nodes, ";
+		if (bs.edgesDirected)
+			std::clog << g.M() << " (unique) directed edges, ";
+		else
+			std::clog << g.M() / 2 << " (unique) edges, ";
+		std::clog << g.T() << " (non-empty) timesteps\n";
+
+		start = std::chrono::high_resolution_clock::now();
+		std::vector<double> exactShortest, exactForemost;
+		std::tie(exactShortest, exactForemost) = akt::shortestBetweenness(g, true);
+		end = std::chrono::high_resolution_clock::now();
+		std::chrono::duration<double> compTime = end - start;
+		std::cout << "Time to compute exact strict betweenness: " << compTime.count() << " sec\n";
+
+		BenchmarkResults res;
+		res.inputIds = std::move(ids);
+		res.n = g.N();
+		res.strictShortest = std::move(exactShortest);
+		res.strictForemost = std::move(exactForemost);
+
+		printf("Exact strict shortest betweenness:\n");
+		for (size_t u = 0; u < res.strictShortest.size(); ++u) {
+			std::cout << "Node " << u
+					<< ": " << res.strictShortest[u]/(g.N()*(g.N()-1))
+					<< '\n';
+		}
+
+		return res;
+	}
 }
 
 void outputBenchmarkResults(const BenchmarkSettings& bs, const BenchmarkResults& br)
@@ -260,7 +341,8 @@ int main (int argc, char** argv)
 		("iterations,I", po::value<int>(), "Iterations to execute ONBRA  (with different seeds)")
 		("samples,S",po::value<int>(), "Number of vertex pairs to be selected")
 		("prob,T",po::value<int>(), "Probability eta")
-		("delta,D",po::value<int>(), "Bound on restless duration");
+		("delta,D",po::value<int>(), "Bound on restless duration")
+		("non-uniform,NU", "use non-uniform probabilities for sampling");
         
     po::variables_map vm;
 	po::store(po::command_line_parser(argc, argv).options(desc).run(), vm);
@@ -276,6 +358,7 @@ int main (int argc, char** argv)
     bs.runNonStrict = vm.count("no-non-strict") <= 0;
     bs.runPrefix = vm.count("no-prefix") <= 0;
     bs.originalNodeIds = vm.count("originalNodeIds") > 0;
+	bs.nonUniform = vm.count("non-uniform") > 0;
 	int s { 0};
 	double eta{ 0.1 };
 	int delt{ 0};

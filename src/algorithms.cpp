@@ -221,7 +221,7 @@ struct ShortestBetweennessDataSuccint
 			}
 			idx++;
 		}
-		std::cout << " Ended " << std::endl;
+		// std::cout << " Ended " << std::endl;
 	}
           
     ShortestBetweennessDataSuccint(const akt::GraphAdj& g)
@@ -886,6 +886,8 @@ void shortestEmptyStackUpdateBetweenness(int s, ShortestBetweennessData& sbd, st
                 / static_cast<double>(sbd.sigmas[cur.v][cur.time]))
                 * sbd.deltaDots[cur.v][cur.time];
             sbd.deltaDots[pred.v][pred.time] += shortestSummand;
+			double contrib = shortestSummand;
+
             betweenness[pred.v] += shortestSummand;
             const auto foremostSummand = (static_cast<double>(sbd.sigmas[pred.v][pred.time])
                 / static_cast<double>(sbd.sigmas[cur.v][cur.time]))
@@ -955,14 +957,38 @@ namespace akt {
     }
 
 	// Computes the betweenness measures
-    std::pair<std::vector<double>, std::vector<double>> shortestBetweennessApproxAdj(const GraphAdj& g, bool strict, int samples, int seed, double eta)
-    {
+    std::pair<std::vector<double>, std::vector<double>> shortestBetweennessApproxAdj(
+		const GraphAdj& g, 
+		bool strict, int samples, 
+		int seed, 
+		double eta, 
+		std::unordered_map<std::pair<int, int>, double, pair_hash> probs,
+		bool nonUniform
+	){
 		auto start1 = std::chrono::high_resolution_clock::now();
 		// Initialize helper structures
         auto sbd = ShortestBetweennessDataSuccint(g);
-		std::vector<int> weights(g.N(), 1);
+
+		std::vector<std::pair<int, int>> keys;
+		std::vector<double> weights;
+
+		if (nonUniform) {
+			if (probs.empty()) {
+				std::cerr << "Error: non-uniform sampling requires a non-empty probability map.\n";
+				return { {}, {} };
+			} else {
+				for (const auto& [pair, prob] : probs) {
+				    keys.push_back(pair);
+				    weights.push_back(prob);
+				}
+			}
+		} else {
+			weights.resize(g.N(), 1);
+		}
+
 		std::discrete_distribution<int> distribution(weights.begin(), weights.end());
 		std::mt19937 generator(seed); // Seed to be set
+
     	std::chrono::duration<double> timeInit(0);
     	std::chrono::duration<double> timePropagate(0);
     	std::chrono::duration<double> timeBack(0);
@@ -978,12 +1004,17 @@ namespace akt {
         	auto shortestBetweennessInner = std::vector<double>(g.N(), 0.0);
 			bool foundst = false;
 			int source=-1, dest=-1;
-			while(!foundst)
-			{
-				source = distribution(generator);
-				dest = distribution(generator);
-				if(source != dest)
-					foundst = true;
+			if (nonUniform) {
+				std::tie(source, dest) = keys[distribution(generator)];
+				foundst = true;
+			} else {
+				while(!foundst)
+				{
+					source = distribution(generator);
+					dest = distribution(generator);
+					if(source != dest)
+						foundst = true;
+				}
 			}
 			auto start = std::chrono::high_resolution_clock::now();
             reinitializeHelperStructSuccint(g, source, sbd, prevS);
@@ -1123,5 +1154,102 @@ namespace akt {
 		std::cout << "Time needed to read and run sampling alg: " << timeT.count() << " sec\n";
         return { shortestBetweenness, foremostBetweenness };
     }
+
+	double computeScore(const GraphAdj& g, int s, int z) {
+
+		ShortestBetweennessDataSuccint sbd(g);
+		reinitializeHelperStructSuccint(g, s, sbd, -1);
+
+		bool foundpath = shortestComputeDistancesSigmasTruncatedSuccint(g, true, s, z, sbd);
+		double sigma_sz = sbd.totalSigmas[z];
+		if (!foundpath || (sigma_sz == 0)) return 0.0;
+		
+		std::unordered_set<VertexAppearanceSuccint> visited;
+		std::stack<VertexAppearanceSuccint> stk;
+
+		for (size_t idx = 0; idx < sbd.dists[z].size(); ++idx) {
+			if (sbd.dists[z][idx].second == sbd.totalDists[z]) {
+				long long int t = sbd.dists[z][idx].first;
+				visited.insert({ z, t, static_cast<long long>(idx) });
+				stk.push({ z, t, static_cast<long long>(idx) });
+			}
+		}
+		while (!stk.empty()) {
+			auto cur = stk.top(); stk.pop();
+			auto& predsList = sbd.preds[cur.v];
+			auto it = std::lower_bound(
+				predsList.begin(), predsList.end(), cur.time,
+				[](const auto& a, long long int t) { return a.first < t; });
+	
+			if (it != predsList.end() && it->first == cur.time) {
+				for (const auto& pred : it->second) {
+					if (visited.insert(pred).second) {
+						stk.push(pred);
+					}
+				}
+			}
+		}
+
+		std::unordered_map<VertexAppearanceSuccint, std::vector<VertexAppearanceSuccint>> succs;
+		for (const auto &va : visited) {
+			auto& predsList = sbd.preds[va.v];
+			auto it = std::lower_bound(
+				predsList.begin(), predsList.end(), va.time,
+				[](const auto& a, long long int t) { return a.first < t; });
+			
+			if (it != predsList.end() && it->first == va.time) {
+				for (const auto& pred : it->second) {
+					succs[pred].push_back(va);
+				}
+			}
+		}
+
+		std::unordered_map<VertexAppearanceSuccint, double> beta;
+		for (size_t idx = 0; idx < sbd.dists[z].size(); ++idx) {
+			if (sbd.dists[z][idx].second == sbd.totalDists[z]) {
+				beta[{z, sbd.dists[z][idx].first, static_cast<int>(idx)}] = 1.0;
+			}
+		}
+
+		std::vector<VertexAppearanceSuccint> topo(visited.begin(), visited.end());
+		std::sort(topo.begin(), topo.end(), [&](auto &a, auto &b) {
+			return sbd.dists[a.v][a.idx].second > sbd.dists[b.v][b.idx].second;
+		});
+
+		for (auto &va : topo) {
+			for (auto &w : succs[va]) {
+				beta[va] += beta[w];
+			}
+		}
+
+		double score = 0.0;
+		for (auto &va : visited) {
+			if (va.v != s && va.v != z) {
+				score += (sbd.sigmas[va.v][va.idx].second * beta[va]) / sigma_sz;
+			}
+		}
+		
+		return score;
+	}
+
+	void computeScoresProbs(const GraphAdj& g, std::unordered_map<std::pair<int, int>, double, pair_hash>& scores, std::unordered_map<std::pair<int, int>, double, pair_hash>& probs) {
+
+		long long int sum_scores = 0;
+		for (int s = 0; s < g.N(); ++s) {
+			printf("Computing scores for source %d\n", s);
+			for (int z = 0; z < g.N(); ++z) {
+				if (s != z) {
+					scores[{s, z}] = computeScore(g, s, z);
+					probs[{s, z}] = scores[{s, z}];
+					sum_scores += scores[{s, z}];
+				}
+			}
+		}
+
+		for (auto& [pair, score] : probs) {
+			score /= sum_scores;
+		}
+
+	}
     
 } // end namespace akt
