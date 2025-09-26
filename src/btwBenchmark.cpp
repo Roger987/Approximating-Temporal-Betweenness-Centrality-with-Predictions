@@ -130,7 +130,7 @@ BenchmarkResults readGraphRunShortestBetweenness(const BenchmarkSettings& bs, in
     	auto [g, ids] = akt::readReduceGraphToAdj(ifs, bs.edgesDirected);
 		auto end = std::chrono::high_resolution_clock::now();
 		std::chrono::duration<double> time = end - start;
-		std::cout << "Time needed to read and preprocess data: " << time.count() << " sec\n";
+		std::cout << "Time needed to read and preprocess data: " << time.count() << " sec\n" << std::flush;
 
 		std::clog << "Graph read: " << g.N() << " nodes, ";
 		if (bs.edgesDirected)
@@ -147,20 +147,44 @@ BenchmarkResults readGraphRunShortestBetweenness(const BenchmarkSettings& bs, in
 		std::unordered_map<std::pair<int, int>, double, pair_hash> scores;
 		std::unordered_map<std::pair<int, int>, double, pair_hash> probs;
 		if (bs.nonUniform) {
-			printf("Computing scores and probs\n");
-			computeScoresProbs(g, scores, probs);
-			std::cout << "Top 50 Scores: \n";
-			std::vector<std::pair<std::pair<int, int>, double>> sortedScores(scores.begin(), scores.end());
 
-			std::sort(sortedScores.begin(), sortedScores.end(), 
-					[](const auto& a, const auto& b) {
-						return a.second > b.second;
-					});
+			const std::string filename = "../data/scores_and_probs_simplified.txt";
 
-			for (size_t i = 0; i < std::min(sortedScores.size(), size_t(50)); ++i) {
-				const auto& [key, value] = sortedScores[i];
-				std::cout << "{" << key.first << ", " << key.second << "} = " << value << '\n';
+			std::ifstream fin(filename);
+			if (fin) {
+				std::string header;
+				std::getline(fin, header);           
+				int s, z;
+				double sc, pr;
+				while (fin >> s >> z >> sc >> pr) {
+					scores[{s,z}] = sc;
+					probs[{s,z}]  = pr;
+				}
+				fin.close();
+				std::cout << "Loaded scores and probs from " << filename << "\n";
+			} else {
+
+				std::cout << "Computing scores and probs\n" << std::flush;
+        		computeScoresProbs(g, scores, probs);
+
+				std::ofstream fout(filename);
+				if (!fout) {
+					std::cerr << "Error: cannot open " << filename << " for writing\n";
+				} else {
+					fout << "# s z  score  prob\n";
+					for (auto const &score : scores) {
+						int si = score.first.first;
+						int zi = score.first.second;
+						double score_sz = score.second;
+						double prob  = probs[score.first];
+						fout << si << ' ' << zi << ' ' << score_sz << ' ' << prob << '\n';
+					}
+					fout.close();
+					std::cout << "Wrote scores and probs to " << filename << "\n";
+				}
+
 			}
+
 		}
 
 		//Define lambda function

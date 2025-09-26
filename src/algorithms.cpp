@@ -1003,9 +1003,10 @@ namespace akt {
 		{
         	auto shortestBetweennessInner = std::vector<double>(g.N(), 0.0);
 			bool foundst = false;
-			int source=-1, dest=-1;
+			int source=-1, dest=-1, idx=-1;
 			if (nonUniform) {
-				std::tie(source, dest) = keys[distribution(generator)];
+				idx = distribution(generator);
+				std::tie(source, dest) = keys[idx];
 				foundst = true;
 			} else {
 				while(!foundst)
@@ -1016,6 +1017,8 @@ namespace akt {
 						foundst = true;
 				}
 			}
+			// printf("Sample %d: source %d, dest %d\n", i, source, dest);
+			// fflush(NULL);
 			auto start = std::chrono::high_resolution_clock::now();
             reinitializeHelperStructSuccint(g, source, sbd, prevS);
     		auto end = std::chrono::high_resolution_clock::now();
@@ -1032,6 +1035,18 @@ namespace akt {
 			{
 				start = std::chrono::high_resolution_clock::now();
             	updateEstimatesSuccint(source, dest, sbd, shortestBetweennessInner, g);
+				if (nonUniform) {
+					double D = static_cast<double>(g.N()) * (g.N() - 1);
+					double p = weights[idx];
+					if (p > 0) {
+						for (int v = 0; v < g.N(); ++v) {
+							shortestBetweennessInner[v] *= (1.0 / p) / D;
+						}
+					} else {
+						for (int v = 0; v < g.N(); ++v)
+                			shortestBetweennessInner[v] = 0.0;
+					}
+				}
 				end = std::chrono::high_resolution_clock::now();
 
 				time = end - start;
@@ -1061,7 +1076,7 @@ namespace akt {
 			max_eps = std::max(max_eps, bound_eps);
 		}
 		double hoeffding_bound = sqrt(log(2*g.N()/conf)/(2*samples));
-		std::cout << "Bound epsilon max, with " << samples << " samples is: " << max_eps << '\n';
+		std::cout << "Bound epsilon max, with " << samples << " samples is: " << max_eps << '\n' << std::flush;
     	std::cout << "Time to initialize structures: " << timeInit.count() <<'\n';
     	std::cout << "Time to compute forward paths: " << timePropagate.count() <<'\n';
     	std::cout << "Time to compute betweenness values: " << timeBack.count() <<'\n';
@@ -1163,6 +1178,10 @@ namespace akt {
 		bool foundpath = shortestComputeDistancesSigmasTruncatedSuccint(g, true, s, z, sbd);
 		double sigma_sz = sbd.totalSigmas[z];
 		if (!foundpath || (sigma_sz == 0)) return 0.0;
+		if (s == 1 && z == 7) {
+			std::cout << "[1] found=" << foundpath 
+              << ", sigma_sz=" << sigma_sz << "\n";
+		}
 		
 		std::unordered_set<VertexAppearanceSuccint> visited;
 		std::stack<VertexAppearanceSuccint> stk;
@@ -1173,6 +1192,12 @@ namespace akt {
 				visited.insert({ z, t, static_cast<long long>(idx) });
 				stk.push({ z, t, static_cast<long long>(idx) });
 			}
+		}
+		if (s == 1 && z == 7) {
+			std::cout << "[2] initial visited (on z): ";
+			for (auto &va : visited)
+				std::cout << "(" << va.v << "," << va.time << ") ";
+			std::cout << "\n";
 		}
 		while (!stk.empty()) {
 			auto cur = stk.top(); stk.pop();
@@ -1189,6 +1214,12 @@ namespace akt {
 				}
 			}
 		}
+		if (s == 1 && z == 7) {
+			std::cout << "[3] full visited set: ";
+			for (auto &va : visited)
+				std::cout << "(" << va.v << "," << va.time << ") ";
+			std::cout << "\n";
+		}
 
 		std::unordered_map<VertexAppearanceSuccint, std::vector<VertexAppearanceSuccint>> succs;
 		for (const auto &va : visited) {
@@ -1203,6 +1234,15 @@ namespace akt {
 				}
 			}
 		}
+		if (s == 1 && z == 7) {
+			std::cout << "[4] successors map:\n";
+			for (auto &p : succs) {
+				std::cout << "  (" << p.first.v << "," << p.first.time << ") -> ";
+				for (auto &w : p.second)
+					std::cout << "(" << w.v << "," << w.time << ") ";
+				std::cout << "\n";
+			}
+		}
 
 		std::unordered_map<VertexAppearanceSuccint, double> beta;
 		for (size_t idx = 0; idx < sbd.dists[z].size(); ++idx) {
@@ -1215,6 +1255,12 @@ namespace akt {
 		std::sort(topo.begin(), topo.end(), [&](auto &a, auto &b) {
 			return sbd.dists[a.v][a.idx].second > sbd.dists[b.v][b.idx].second;
 		});
+		if (s == 1 && z == 7) {
+			std::cout << "[5] topo order: ";
+			for (auto &va : topo)
+				std::cout << "(" << va.v << "," << va.time << ") ";
+			std::cout << "\n";
+		}
 
 		for (auto &va : topo) {
 			for (auto &w : succs[va]) {
@@ -1226,10 +1272,37 @@ namespace akt {
 		for (auto &va : visited) {
 			if (va.v != s && va.v != z) {
 				score += (sbd.sigmas[va.v][va.idx].second * beta[va]) / sigma_sz;
+				if (s == 1 && z == 7) {
+					std::cout << "[6] score contribution from (" << va.v << "," << va.time << ") = "
+					          << sbd.sigmas[va.v][va.idx].second << " * " << beta[va] << " / " << sigma_sz
+					          << " = " << (sbd.sigmas[va.v][va.idx].second * beta[va]) / sigma_sz << "\n";
+				}
 			}
 		}
 		
 		return score;
+	}
+
+	double computeScoreSimplified(const GraphAdj& g, int s, int z) {
+		ShortestBetweennessDataSuccint sbd(g);
+		reinitializeHelperStructSuccint(g, s, sbd, -1);
+
+		bool foundpath = shortestComputeDistancesSigmasTruncatedSuccint(g, true, s, z, sbd);
+		if (!foundpath || (sbd.totalSigmas[z] == 0)) {
+			return 0.0;
+		}
+
+		int minHops = std::numeric_limits<int>::max();
+		for (const auto& [t, hops] : sbd.dists[z]) {
+			if (hops >= 0 && hops < minHops) {
+				minHops = hops;
+			}
+		}
+
+		if (minHops == std::numeric_limits<int>::max()) {
+			return 0.0;
+		}
+		return std::max(0, minHops - 1);
 	}
 
 	void computeScoresProbs(const GraphAdj& g, std::unordered_map<std::pair<int, int>, double, pair_hash>& scores, std::unordered_map<std::pair<int, int>, double, pair_hash>& probs) {
@@ -1239,7 +1312,8 @@ namespace akt {
 			printf("Computing scores for source %d\n", s);
 			for (int z = 0; z < g.N(); ++z) {
 				if (s != z) {
-					scores[{s, z}] = computeScore(g, s, z);
+					// scores[{s, z}] = computeScore(g, s, z);
+					scores[{s, z}] = computeScoreSimplified(g, s, z);
 					probs[{s, z}] = scores[{s, z}];
 					sum_scores += scores[{s, z}];
 				}

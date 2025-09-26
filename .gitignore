@@ -3,3 +3,6 @@ build.build/
 .vscode/
 .ipynb_checkpoints/
 data/
+utils/*.png
+build/
+*.slurm
